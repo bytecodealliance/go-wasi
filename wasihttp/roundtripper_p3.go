@@ -47,12 +47,22 @@ func (t *Transport) requestOptions() witTypes.Option[*types.RequestOptions] {
 
 // RoundTrip implements the [net/http.RoundTripper] interface.
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
-	request, err := t.toWASIRequest(req)
+	request, pendingTrailersTx, err := t.toWASIRequest(req)
 	if err != nil {
 		return nil, err
 	}
 
 	result := client.Send(request)
+
+	// Bodyless requests have nothing that legitimately needs to run
+	// concurrently with Send - write the trailers now, sequentially, on
+	// this same goroutine. See toWASIRequest's doc for why this matters:
+	// doing it concurrently (the previous implementation's unconditional
+	// `go writeTrailers(...)`) raced Send's own async host call.
+	if pendingTrailersTx != nil {
+		writeTrailers(pendingTrailersTx, req.Trailer)
+	}
+
 	if result.IsErr() {
 		return nil, fmt.Errorf("error sending request: %s", errorCodeString(result.Err()))
 	}
@@ -64,7 +74,9 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	entries := headerResource.CopyAll()
 	headerResource.Drop()
 
-	stream, trailers := types.ResponseConsumeBody(response, unitFuture())
+	acceptTx, acceptRx := unitFuture()
+	stream, trailers := types.ResponseConsumeBody(response, acceptRx)
+	go acceptTx.Write(witTypes.Ok[witTypes.Unit, types.ErrorCode](witTypes.Unit{}))
 	body := newBodyReader(stream, trailers)
 
 	resp := &http.Response{
@@ -81,20 +93,39 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // toWASIRequest converts an outbound [net/http.Request] into a wasi:http
-// Request. The request body (if any) is streamed from a goroutine, followed by
-// the request trailers, so the caller can send the request before the body has
-// been fully produced.
-func (t *Transport) toWASIRequest(req *http.Request) (*types.Request, error) {
+// Request. When the request has a body, it's streamed from a goroutine
+// (followed by the request trailers), so the caller can send the request
+// before the body has been fully produced - this concurrency is load-bearing:
+// Send needs to make progress while the body is fed in from Go.
+//
+// A bodyless request has no such need, so its trailers (there's rarely
+// anything in req.Trailer at all, but the future must still be resolved
+// either way) are NOT written here - the returned FutureWriter is handed
+// back to RoundTrip to write synchronously, after Send returns. Writing it
+// concurrently (via its own goroutine, as this used to do unconditionally)
+// raced Send's own async host call into the same component instance -
+// wasi:http@0.3.0's async-lowered imports don't support two overlapping
+// calls initiated from different goroutines within one task reliably on
+// today's componentize-go/wit-bindgen-go toolchain, surfacing as
+// intermittent-to-persistent "cannot enter component instance" wasm traps
+// under real load. Deferring the write until after Send has fully
+// returned - rather than writing it eagerly before Send is even called -
+// avoids that: trying the latter instead caused a different, worse
+// failure (pollable-disposed errors cascading through the whole host),
+// suggesting the host expects a bodyless request's trailers to resolve no
+// earlier than once the request itself is already underway.
+func (t *Transport) toWASIRequest(req *http.Request) (*types.Request, *witTypes.FutureWriter[witTypes.Result[witTypes.Option[*types.Fields], types.ErrorCode]], error) {
 	headers, err := toWASIHeaders(req.Header)
 	if err != nil {
-		return nil, fmt.Errorf("failed to convert outgoing headers: %w", err)
+		return nil, nil, fmt.Errorf("failed to convert outgoing headers: %w", err)
 	}
 
 	trailersTx, trailersRx := types.MakeFutureResultOptionFieldsErrorCode()
 
+	var pendingTrailersTx *witTypes.FutureWriter[witTypes.Result[witTypes.Option[*types.Fields], types.ErrorCode]]
 	body := witTypes.None[*witTypes.StreamReader[uint8]]()
 	if req.Body == nil {
-		go writeTrailers(trailersTx, req.Trailer)
+		pendingTrailersTx = trailersTx
 	} else {
 		tx, rx := types.MakeStreamU8()
 		body = witTypes.Some(rx)
@@ -142,7 +173,7 @@ func (t *Transport) toWASIRequest(req *http.Request) (*types.Request, error) {
 		request.SetScheme(witTypes.Some(types.MakeSchemeOther(req.URL.Scheme)))
 	}
 
-	return request, nil
+	return request, pendingTrailersTx, nil
 }
 
 // writeTrailers resolves an outbound request's trailers future once the body

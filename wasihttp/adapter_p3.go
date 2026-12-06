@@ -41,7 +41,9 @@ func wasiToHTTPRequest(ir *types.Request) (*http.Request, error) {
 	entries := headers.CopyAll()
 	headers.Drop()
 
-	stream, trailers := types.RequestConsumeBody(ir, unitFuture())
+	acceptTx, acceptRx := unitFuture()
+	stream, trailers := types.RequestConsumeBody(ir, acceptRx)
+	go acceptTx.Write(witTypes.Ok[witTypes.Unit, types.ErrorCode](witTypes.Unit{}))
 	body := newBodyReader(stream, trailers)
 
 	req, err := http.NewRequest(method, fmt.Sprintf("%s://%s%s", scheme, authority, pathWithQuery), body)
@@ -124,11 +126,15 @@ func toWASIHeaders(headers http.Header) (*types.Fields, error) {
 	return fields, nil
 }
 
-// unitFuture returns a pre-resolved future used as the `res` argument of
+// unitFuture creates the future pair used as the `res` argument of
 // consume-body: it signals that we accept the body unconditionally.
-func unitFuture() *witTypes.FutureReader[witTypes.Result[witTypes.Unit, types.ErrorCode]] {
-	tx, rx := types.MakeFutureResultUnitErrorCode()
-	// FutureWriter.Write blocks until the peer reads, so resolve asynchronously.
-	go tx.Write(witTypes.Ok[witTypes.Unit, types.ErrorCode](witTypes.Unit{}))
-	return rx
+// FutureWriter.Write blocks until a peer reads it, which doesn't happen
+// until the body is actually consumed - callers must write to the
+// returned writer on their own goroutine (confirmed: writing synchronously
+// right after consume-body, tried as a fix for the leak documented in
+// each call site's own comment, made that leak WORSE instead of better -
+// reverted). Split into a separate construction step so each call site
+// can comment on why it still needs a goroutine here.
+func unitFuture() (*witTypes.FutureWriter[witTypes.Result[witTypes.Unit, types.ErrorCode]], *witTypes.FutureReader[witTypes.Result[witTypes.Unit, types.ErrorCode]]) {
+	return types.MakeFutureResultUnitErrorCode()
 }
