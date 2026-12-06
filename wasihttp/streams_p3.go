@@ -72,6 +72,24 @@ func (r *bodyReader) finish() error {
 }
 
 func (r *bodyReader) Close() error {
+	// A response whose body the caller never actually Read() to EOF (e.g.
+	// smithy-go's deserializers skip reading an empty 204 No Content body
+	// entirely, going straight to Close) leaves the trailers future
+	// unresolved. Dropping it unread instead of resolving it via finish()
+	// appears to leave the corresponding async operation unresolved on
+	// the host side too - this correlates closely with later, unrelated
+	// requests on the same component instance starting to trap with
+	// "cannot enter component instance": the empty-body calls affected
+	// (S3 DeleteObject, Lambda DeleteFunction, API Gateway DeleteMethod,
+	// IAM's query-protocol responses) are exactly the ones whose
+	// response bodies are never Read(). Only safe to do when the stream
+	// itself has already finished (WriterDropped) - otherwise reading
+	// trailers now, before the body the host is still delivering, would
+	// block waiting for something that depends on data we're choosing
+	// not to read.
+	if r.stream != nil && r.trailers != nil && r.stream.WriterDropped() {
+		_ = r.finish()
+	}
 	if r.stream != nil {
 		r.stream.Drop()
 		r.stream = nil
