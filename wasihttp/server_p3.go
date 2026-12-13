@@ -8,14 +8,8 @@ import (
 	"os"
 
 	witTypes "go.bytecodealliance.org/pkg/wit/types"
-	handler "go.bytecodealliance.org/wasi/exports/bytecodealliance_wasi_wasip3_0_1_0/export_wasi_http_0_3_0_handler"
-	_ "go.bytecodealliance.org/wasi/exports/bytecodealliance_wasi_wasip3_0_1_0/wit_exports"
 	types "go.bytecodealliance.org/wasi/imports/wasi_http_0_3_0_types"
 )
-
-func init() {
-	handler.Exports.Handle = wasiHandle
-}
 
 // handlerFn is the function called by the wasi:http/handler export.
 var handlerFn = defaultHandler
@@ -38,11 +32,17 @@ func HandleFunc(h http.HandlerFunc) {
 	handlerFn = h
 }
 
-// wasiHandle bridges the async wasi:http/handler export to the registered
-// net/http handler. The handler runs in a goroutine; wasiHandle returns the
+// WasiHandle bridges the async wasi:http/handler export to the registered
+// net/http handler. The handler runs in a goroutine; WasiHandle returns the
 // wasi Response as soon as the handler produces headers so the response body
 // can stream while the handler is still writing.
-func wasiHandle(request *types.Request) witTypes.Result[*types.Response, types.ErrorCode] {
+//
+// This is exported so that wasihttp/p3server (or a consumer's own generated
+// bindings) can register it against the wasi:http/handler export; wasihttp
+// itself intentionally does not do so, to keep client-only consumers of this
+// package from linking in a wasi:http/handler implementation at all. See
+// wasihttp/p3server's doc comment for why.
+func WasiHandle(request *types.Request) witTypes.Result[*types.Response, types.ErrorCode] {
 	res := newResponseWriter()
 
 	go func() {
