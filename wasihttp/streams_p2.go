@@ -87,6 +87,14 @@ func (r *inputStreamReader) parseTrailers() {
 }
 
 func (r *inputStreamReader) Read(p []byte) (n int, err error) {
+	// parseTrailers (run once the stream first reports StreamError_Closed)
+	// drops the stream and nils this field out. io.Reader callers are
+	// allowed to call Read again after io.EOF, so a second call here must
+	// also return io.EOF instead of calling Subscribe on a nil stream.
+	if r.stream == nil {
+		return 0, io.EOF
+	}
+
 	pollable := r.stream.Subscribe()
 	pollable.Block()
 	pollable.Drop()
