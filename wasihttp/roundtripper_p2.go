@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	witTypes "go.bytecodealliance.org/pkg/wit/types"
@@ -57,14 +58,27 @@ func (r *Transport) RoundTrip(incomingRequest *http.Request) (*http.Response, er
 
 	outRequest := types.MakeOutgoingRequest(outHeaders)
 
-	outRequest.SetAuthority(witTypes.Some(incomingRequest.Host))
+	// The authority comes from URL.Host, not Host: net/http leaves Host
+	// empty on requests it builds itself (e.g. for a redirect), relying
+	// on Request.Write falling back to URL.Host, and there's no correct
+	// way to honour a Host that legitimately differs from URL.Host here
+	// anyway, since wasi:http rejects "Host" as an outgoing header.
+	authority := incomingRequest.URL.Host
+	if authority == "" {
+		return nil, fmt.Errorf("request URL has no host")
+	}
+	if incomingRequest.Host != "" && !strings.EqualFold(incomingRequest.Host, authority) {
+		return nil, fmt.Errorf("request Host %q does not match URL host %q", incomingRequest.Host, authority)
+	}
+	outRequest.SetAuthority(witTypes.Some(authority))
 	outRequest.SetMethod(toWASIMethod(incomingRequest.Method))
 
-	pathWithQuery := incomingRequest.URL.Path
-	if incomingRequest.URL.RawQuery != "" {
-		pathWithQuery = pathWithQuery + "?" + incomingRequest.URL.Query().Encode()
-	}
-	outRequest.SetPathWithQuery(witTypes.Some(pathWithQuery))
+	// Use the raw request-target rather than reassembling it from
+	// URL.Path and URL.Query(): URL.Path is already percent-decoded (so
+	// "/a%2Fb" would be re-encoded as "/a/b"), and Query().Encode()
+	// re-sorts and re-escapes the query string, which breaks signed
+	// URLs whose parameter order and encoding matter.
+	outRequest.SetPathWithQuery(witTypes.Some(incomingRequest.URL.RequestURI()))
 
 	switch incomingRequest.URL.Scheme {
 	case "http":
