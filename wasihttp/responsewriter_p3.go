@@ -77,7 +77,7 @@ func (w *responseWriter) send() error {
 
 	fields, err := toWASIHeaders(w.headers)
 	if err != nil {
-		// Keep the channel so a later send (or the error path in wasiHandle)
+		// Keep the channel so a later send (or the error path in WasiHandle)
 		// can still deliver a result; otherwise the export would block forever.
 		w.channel = channel
 		return err
