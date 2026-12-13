@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	witTypes "go.bytecodealliance.org/pkg/wit/types"
@@ -50,8 +51,19 @@ func (r *Transport) requestOptions() *types.RequestOptions {
 
 // RoundTrip implements the [net/http.RoundTripper] interface.
 func (r *Transport) RoundTrip(incomingRequest *http.Request) (*http.Response, error) {
+	// Request.ContentLength is a struct field, not necessarily mirrored
+	// into Request.Header; callers that sign the request (e.g. SigV4)
+	// may include "content-length" among the signed headers, so it must
+	// actually be sent as a header too, not just implied by the
+	// transport.
+	outgoingHeaders := incomingRequest.Header
+	if incomingRequest.ContentLength > 0 && outgoingHeaders.Get("Content-Length") == "" {
+		outgoingHeaders = outgoingHeaders.Clone()
+		outgoingHeaders.Set("Content-Length", strconv.FormatInt(incomingRequest.ContentLength, 10))
+	}
+
 	outHeaders := types.MakeFields()
-	if err := httpToWASIHeader(incomingRequest.Header, outHeaders); err != nil {
+	if err := httpToWASIHeader(outgoingHeaders, outHeaders); err != nil {
 		return nil, fmt.Errorf("failed to convert outgoing headers: %w", err)
 	}
 
