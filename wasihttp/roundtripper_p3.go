@@ -20,6 +20,17 @@ import (
 // [wasi:http]: https://github.com/WebAssembly/wasi-http/tree/v0.3.0
 type Transport struct {
 	ConnectTimeout time.Duration
+
+	// FirstByteTimeout limits the wait for the first byte of the response.
+	//
+	// The host enforces the limit. Without it, a server that accepts the
+	// connection but never responds blocks RoundTrip. Zero means no limit.
+	FirstByteTimeout time.Duration
+
+	// BetweenBytesTimeout limits the wait for each chunk of the response body.
+	//
+	// The host enforces the limit. Zero means no limit.
+	BetweenBytesTimeout time.Duration
 }
 
 var _ http.RoundTripper = (*Transport)(nil)
@@ -27,7 +38,9 @@ var _ http.RoundTripper = (*Transport)(nil)
 // DefaultTransport is the default implementation of [Transport] and is used by [DefaultClient].
 // It is configured to use the same timeout value as [net/http.DefaultTransport].
 var DefaultTransport = &Transport{
-	ConnectTimeout: 30 * time.Second,
+	ConnectTimeout:      30 * time.Second,
+	FirstByteTimeout:    30 * time.Second,
+	BetweenBytesTimeout: 30 * time.Second,
 }
 
 // DefaultClient is the default [net/http.Client] that uses [DefaultTransport] to adapt [net/http] to [wasi:http].
@@ -36,12 +49,20 @@ var DefaultTransport = &Transport{
 var DefaultClient = &http.Client{Transport: DefaultTransport}
 
 func (t *Transport) requestOptions() witTypes.Option[*types.RequestOptions] {
-	if t.ConnectTimeout <= 0 {
+	if t.ConnectTimeout <= 0 && t.FirstByteTimeout <= 0 && t.BetweenBytesTimeout <= 0 {
 		return witTypes.None[*types.RequestOptions]()
 	}
 	options := types.MakeRequestOptions()
 	// Both time.Duration and wasi:clocks duration are nanosecond counts.
-	options.SetConnectTimeout(witTypes.Some(uint64(t.ConnectTimeout)))
+	if t.ConnectTimeout > 0 {
+		options.SetConnectTimeout(witTypes.Some(uint64(t.ConnectTimeout)))
+	}
+	if t.FirstByteTimeout > 0 {
+		options.SetFirstByteTimeout(witTypes.Some(uint64(t.FirstByteTimeout)))
+	}
+	if t.BetweenBytesTimeout > 0 {
+		options.SetBetweenBytesTimeout(witTypes.Some(uint64(t.BetweenBytesTimeout)))
+	}
 	return witTypes.Some(options)
 }
 
